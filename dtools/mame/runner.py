@@ -87,6 +87,13 @@ def wait_for_mame_slot(jobs: int, timeout: float = MAME_WAIT, poll: float = MAME
         sleep(min(poll, left))
 
 
+NO_WINDOW = {"SDL_VIDEODRIVER": "dummy"}
+"""The environment that keeps a test run's MAME off the screen: SDL's dummy video driver. With `-video none` alone,
+macOS still gave each MAME a window and a Dock icon (3 Dec 2026); with it the process is no app at all, snapshots
+are still written (MAME renders them itself) and the run is not throttled. Test runs only: the command lines for a
+player's own drive (pair.pair_commands) keep their window."""
+
+
 def run_mame(script: Path, seconds: int, workdir: Path, rom_dir: Path, env: dict[str, str] | None = None,
              mame: str | Path = "mame", system: str = "daytona", wait: float = MAME_WAIT,
              extra_args: list[str] | None = None) -> subprocess.CompletedProcess:
@@ -119,7 +126,7 @@ def run_mame(script: Path, seconds: int, workdir: Path, rom_dir: Path, env: dict
            "-snapshot_directory", str(workdir / "snap"), "-nvram_directory", str(workdir / "nvram"),
            "-cfg_directory", str(workdir / "cfg"), "-comm_localport", port, "-comm_remoteport", port,
            *(extra_args or [])]
-    full_env = {**os.environ, "DAYTONA_LUA_DIR": str(LUA_DIR), **(env or {})}
+    full_env = {**os.environ, **NO_WINDOW, "DAYTONA_LUA_DIR": str(LUA_DIR), **(env or {})}
     proc = subprocess.run(cmd, cwd=workdir, env=full_env, capture_output=True, text=True)
     if proc.returncode != 0 or "Average speed" not in proc.stdout:
         raise MameError(f"mame exited {proc.returncode}: {proc.stderr[-2000:]}\n{proc.stdout[-1000:]}")

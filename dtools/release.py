@@ -107,7 +107,7 @@ def _long_ids(long_ids) -> tuple[int, ...]:
 
 def release_set(rs: RomSet, disc: DcDisc, long_ids: tuple[int, ...] = (),
                 *, title: bool = True, times: bool = True, pits: bool = True, direction: bool = True,
-                far_view: bool | None = None, car: int | None = None) -> RomSet:
+                far_view: bool | None = None, car: int | None = None, link: bool = False) -> RomSet:
     """The release set from the stock `rs` and the US Dreamcast `disc` (the module docstring's chain): ids 3-7
     converted (RELEASE_CONVERTED), the rankings, the select with the release row (select.ENTRIES), the converted
     courses' own time tables (build.race_times on RELEASE_TIME_IDS), the start time raised on `long_ids` (none by
@@ -125,8 +125,11 @@ def release_set(rs: RomSet, disc: DcDisc, long_ids: tuple[int, ...] = (),
     build.viewed_set's views, the polygon cap 5,000 (v0.2's chain, RELEASE_SHA1_V02); the far view needs `direction`;
     `times=False` leaves the race times out (the converted courses keep Beginner's words, as v0.1-v0.1.1: the release
     gates' time-over frames are measured on those), `title=False` the title step (the release gates compare the
-    titled set's ground log with the untitled one's, tests/test_courses_mame.py `_gate`). ReleaseError for `rs` not a
-    RomSet, `disc` not a DcDisc, a long id that is not one of 3-7 (bool refused), or `title`, `times` or `pits` not a
+    titled set's ground log with the untitled one's, tests/test_courses_mame.py `_gate`). `link` (v0.5, in development): True makes the
+    Course Direction screen's guard read the cabinets in the game (dirscreen.code), so the cabinets of a linked pair
+    agree on skipping the patch's screens, and sends each cabinet's car, direction and select state in its link
+    record (linksend.patch_send), and files each car's whole list for the other cabinet to draw (build.car_set's
+    `whole`); False keeps v0.4's bytes; it needs `direction`. ReleaseError for `rs` not a RomSet, `disc` not a DcDisc, a long id that is not one of 3-7 (bool refused), or `title`, `times` or `pits` not a
     bool (all keyword-only), before any step runs."""
     if not isinstance(rs, RomSet):
         raise ReleaseError(f"{type(rs).__name__} is not a RomSet")
@@ -138,6 +141,10 @@ def release_set(rs: RomSet, disc: DcDisc, long_ids: tuple[int, ...] = (),
                     ("far_view", far_view)):
         if not isinstance(v, bool):
             raise ReleaseError(f"{name} {v!r:.60} is not a bool")
+    if not isinstance(link, bool):
+        raise ReleaseError(f"link {link!r:.60} is not a bool")
+    if link and not direction:
+        raise ReleaseError("link needs direction (it is the Course Direction screen's guard)")
     if far_view and not direction:
         raise ReleaseError("far_view needs direction (its views cover the reverse ids)")
     if car is not None and (not isinstance(car, int) or isinstance(car, bool) or not 0 <= car < C.CAR_CHOICES):
@@ -168,14 +175,19 @@ def release_set(rs: RomSet, disc: DcDisc, long_ids: tuple[int, ...] = (),
         return build.viewed_set(out)
     from dtools.arcade import dirscreen
     out = dirscreen.patch_direction(build.far_viewed_set(out) if far_view
-                                    else build.viewed_set(out, build.REVERSE_VIEW))
+                                    else build.viewed_set(out, build.REVERSE_VIEW), link)
+    if link:                                    # v0.5 stage 1: each cabinet's choices in its link record
+        from dtools.arcade import linksend
+        out = linksend.patch_send(out)
     if car is None:
         return out
-    out = C.car_choice(build.car_set(out, disc, RELEASE_CARS, field=True), default=car, cap=build.POLYGON_CAP)
+    out = C.car_choice(build.car_set(out, disc, RELEASE_CARS, field=True, **({"whole": True} if link else {})),
+                       default=car, cap=build.POLYGON_CAP,
+                       **({"link": True} if link else {}))
     if car:
         return out                              # a forced car (test builds): no Car Select screen
     from dtools.arcade import carscreen
-    return carscreen.patch_cars(out, build.POLYGON_CAP)
+    return carscreen.patch_cars(out, build.POLYGON_CAP, **({"link": True} if link else {}))
 
 
 RELEASE_CAR = 0

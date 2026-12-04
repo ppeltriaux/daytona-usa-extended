@@ -3,14 +3,15 @@
 Daytona USA Extended is the 1994 Sega Model 2 arcade *Daytona USA* with eight courses: its own three, byte for byte
 (Three Seven Speedway, Dinosaur Canyon, Sea-Side Street Galaxy) and five converted from the Dreamcast's *Daytona USA*
 (2001): Desert City, National Park Speedway, Circuit Pixie, Rin Rin Rink and Mermaid Lake. Each of the eight also runs
-in reverse. The five race on the arcade's own engine in MAME: its field of cars, its checkpoints. Since v0.4 you can also drive four of the Dreamcast's cars. Since v0.3 the five draw
+in reverse. The five race on the arcade's own engine in MAME: its field of cars, its checkpoints. Since v0.4 you can also drive four of the Dreamcast's cars, and since v0.5 two players can race each other
+on two linked cabinets, each in the car they chose. Since v0.3 the five draw
 further and in more detail than the arcade board could (see "Changes"). The project page:
 https://continuearcade.com/daytona-usa-extended/
 
 This repository is a converter: one command builds the game on your machine from your own copies of the arcade game and
 of the Dreamcast disc. It holds none of either (see "Legal").
 
-> **v0.4 is an early release, still under development.** All eight courses and their reverses load and race on the
+> **v0.5 is an early release, still under development.** All eight courses and their reverses load and race on the
 > arcade's engine, but laps and opponents are not tuned yet and the new courses have rendering defects: see "Known
 > issues".
 
@@ -22,8 +23,8 @@ of the Dreamcast disc. It holds none of either (see "Legal").
   or its `.cue` with the track `.bin` files beside it. Other releases and regions are refused.
 - **Python 3.12 or newer** (numpy is installed by `pip`).
 - **On Windows:** Python 3.12 or newer from python.org (tick "Add python.exe to PATH"), and the prebuilt MAME from this
-  repository's Releases page (https://github.com/ppeltriaux/daytona-usa-extended/releases; the latest release: v0.4
-  needs v0.4's MAME): `daytona-usa-extended-mame-0.289-win64.zip` (`mame.exe`, linked statically so it needs no DLLs, MAME's
+  repository's Releases page (https://github.com/ppeltriaux/daytona-usa-extended/releases; the latest release: v0.5
+  runs on v0.4's MAME, whose patch it keeps): `daytona-usa-extended-mame-0.289-win64.zip` (`mame.exe`, linked statically so it needs no DLLs, MAME's
   licences, the patch and a README.txt). Unzip it anywhere. The `.7z` works as on the other systems: no `bsdtar` is
   needed. Windows' own `tar.exe` is tried first (current Windows reads the `.7z`), then py7zr (installed with
   `dtools` on Python 3.12 to 3.14). On Python 3.15 there is no py7zr yet, so the `.7z` is read by `tar.exe`; if your
@@ -92,8 +93,42 @@ chosen; turn it to the right and the choice steps through the other four (the ch
 yellow, and two bars show its speed and acceleration). Keep the wheel there and press the gas: the choice follows the
 wheel until you do. With a Dreamcast car the 39 opponents are the Dreamcast's too.
 
+## Linked play (v0.5)
+
+Two players, two cabinets, one race, as on the arcade's twin cabinet: each player picks their own car on their own
+Car Select and sees the other player's car on the track, and both see Course Direction (the race is in reverse only
+when both chose REVERSE). Build the linked set with `--link`, then start two linked MAMEs on one computer with
+`dtools twin`:
+
+```sh
+.venv/bin/dtools build --link --roms ~/roms/daytona --disc ~/dc/"Daytona USA (USA)-Dreamcast.7z" --out ~/daytona-linked
+.venv/bin/dtools twin --out ~/daytona-linked
+```
+
+- `twin` opens two MAME windows joined by MAME's Model 2 link board (each listens on its own port and connects to the
+  other's: `-comm_localport`, `-comm_remoteport`, with `-comm_framesync` to keep the two games in step). The first
+  window is the master, the second the slave; `twin` sets the second game's LINK ID by itself, so no test-menu step
+  is needed.
+- Each window keeps its own controls, NVRAM and snapshots under `<out>/twin/a` and `<out>/twin/b`. Only the window in
+  front gets the keyboard: open the second window's MAME menu (Tab) once and map its controls to a second controller.
+- Only the first window plays sound (`--sound both` or `--sound none` to change it). `--mame` names the MAME to run
+  (on Windows, the `mame.exe` of the unzipped MAME: `.venv\Scripts\dtools twin --out C:\daytona-linked --mame
+  C:\mame\mame.exe`).
+- Coin up both games close together, during Circuit Select: a game started after the other's select has ended
+  should play a race of its own beside it, but in MAME both cabinets can then stay on the race's start screen (see
+  "Known issues"). Closing either window ends both.
+- Without `--link`, `dtools build` writes the one-player set (v0.4's, byte for byte), which is not made for a link
+  (its two screens do not agree between the cabinets): use the linked set for linked play. The linked set plays alone
+  as the one-player set does.
+
 ## Changes
 
+- **v0.5:** linked play. `dtools build --link` builds a set in which two linked cabinets each show Course Direction
+  and Car Select: each player races the car they chose, each screen draws the other player's car as the model they
+  chose with that car's gears and top speed, and a course runs in reverse on both when both chose REVERSE. The
+  choices travel in the game's own link record. The two screens wait for each other: a screen ends when both
+  players have confirmed, or its timer runs out. `dtools twin` starts the two cabinets on one computer. The
+  one-player set is unchanged (v0.4's, byte for byte) and so is the MAME (v0.4's patch).
 - **v0.4:** the Dreamcast's cars. A Car Select screen after Course Direction offers the arcade's Hornet (the wheel
   left alone: the game as before) and the Dreamcast's Grasshopper, Falcon, Lightning and Unicorn, on all eight
   courses and both directions. A Dreamcast car is the disc's full model, with its own bonnet and dashboard from the
@@ -152,6 +187,13 @@ wheel until you do. With a Dreamcast car the 39 opponents are the Dreamcast's to
   a frame and use a depth test the Model 2 does not have. MAME does not model the board's drawing time, so the game
   holds its rate there; a real board would not. Animated scenery (flags, banners) still appears at the arcade's
   distance, later than the scenery around it.
+- **Linked play (v0.5):** until the other player's car arrives over the link (about the green light on a standing
+  start, the first seconds of a rolling start), the master shows it as the arcade's Hornet. Played as two MAMEs on
+  one Mac (`dtools twin`); two computers over a network (MAME's `-comm_remotehost` and ports) and `twin` on Windows
+  and Linux have not been tried, nor three or more cabinets, nor the time-attack mode on a link. A second game coined
+  after the first one's select has ended can leave both cabinets on the race's start screen ("Gentlemen, start your
+  engines"); the unmodified arcade game does the same in MAME, so the cause is the arcade's link or MAME's emulation of
+  it, not this patch. Restart both and coin up together.
 - **Mermaid Lake** was raised 41 units to fit the arcade's ground; an invisible lift is possible.
 - **Rendering defects on the five new courses:** these were seen on v0.2 and have not been looked at again on v0.3,
   which draws these courses differently: one flat grey frame about a second after the start, thin black seams across

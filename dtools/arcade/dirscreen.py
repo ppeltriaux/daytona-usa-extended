@@ -12,7 +12,9 @@ moved on to 8 with a course id below 8 and this cabinet racing alone, state 17 i
 and goes on to Mission Select (state 8), with the course id + 8 and widen_ids' shadows refreshed (course.WIDE_CODE's
 `update`) for REVERSE. Both dispatchers' tables are copied so (TABLE_AT, LINKED_TABLE_AT): MAME's default cabinet
 (TWIN) runs the linked one even alone; the wrapper skips the screen when the set is linked and the vote counted
-another cabinet (VOTES > 1), so real linked play keeps the stock path. The attract demo never runs the select. The dispatcher draws the timer only in states 0-4 and 9 and runs the select's per-frame calls (0x17e28, the
+another cabinet (VOTES > 1), so real linked play keeps the stock path (with link=True, v0.5: the cabinets in the
+game, and since stage 4 a linked game shows the screen on both, waits for the other's choice and races the reverse
+only when both chose it, `_link_tail`). The attract demo never runs the select. The dispatcher draws the timer only in states 0-4 and 9 and runs the select's per-frame calls (0x17e28, the
 maps, the prompts) only below 12, so 18 draws the timer itself (0x226d40).
 
 The choice (Virtua Racing's D6): NORMAL until the wheel has been at centre or left (w <= ARM_AT) on this screen; armed,
@@ -29,6 +31,7 @@ from typing import NamedTuple
 from dtools.arcade import course as C
 from dtools.arcade import dirgfx as G
 from dtools.arcade import i960
+from dtools.arcade import link as LK
 from dtools.arcade import select as S
 from dtools.arcade import tiles as TL
 from dtools.arcade.errors import DecodeError
@@ -98,6 +101,8 @@ DIR_PTR = DIR_RAM + 2               # u32 (0x501b28): the chosen entry's directo
 SHOWN = DIR_RAM + 6                 # byte: the choice the band shows (0xff: none yet)
 DIR_OBJECTS = DIR_RAM + 10          # u32 (0x501b30): the chosen entry's map object list
 DIR_SIDES = DIR_RAM + 14            # u32 (0x501b34): the chosen entry's arrow variant (SIDE_RECORD bytes)
+OVERTIME = DIR_RAM + 22             # u16 (0x501b3c): linked play's extra wait past the own timer (stage 4's tail)
+OVERTIME_FRAMES = 640               # as SCREEN_FRAMES: the other's screen ends on its own timer well within it
 SAVED_TIMER = DIR_RAM + 18          # u32 (0x501b38): Mission Select's timer as state 7 left it (320 on the linked
                                     # path, 640 on the single-cabinet one), restored when the screen hands over
 FRAME_SETUP = 0x00017E28            # the select states' per-frame call before their maps (the dispatcher's, below 12)
@@ -208,10 +213,17 @@ def graphics(rs: RomSet) -> tuple[Layout, bytes]:
                   C.id_table(rs, "SELECT_PANEL_OF_COURSE"), objects, end), bytes(out)
 
 
-def code(lay: Layout = _PLACEHOLDER) -> i960.Block:
+def code(lay: Layout = _PLACEHOLDER, link: bool = False) -> i960.Block:
     """The direction code at CODE_AT for the graphics at `lay`: the wrapper and the three states (each called by the
     dispatcher: a frame of its own), then the two tables (TABLE_AT, LINKED_TABLE_AT). Its length is the same for every
-    layout (every address a two-word MEMB operand)."""
+    layout (every address a two-word MEMB operand).
+
+    `link` (v0.5) chooses what the wrapper reads to tell that another cabinet is in the game: False the vote's count
+    (VOTES; v0.1.2-v0.4's sets byte for byte), which only one cabinet of a linked pair keeps, so one showed the screen
+    and the other did not (docs/spike/2026-12-link.md, "The v0.4 mismatch"); True link.IN_GAME, the cabinets in the
+    game as the host gives them to every cabinet. Since v0.5 stage 4 a linked game shows the screen too, and three
+    4-byte compares become branches into the code after the two tables (`_link_tail`: the timer's end at 1, the
+    wait for the other cabinet, reverse from both choices), so every label keeps its address."""
     b = i960.Block(CODE_AT)
     g = "g13"
 
@@ -223,8 +235,11 @@ def code(lay: Layout = _PLACEHOLDER) -> i960.Block:
     b.cobr("cmpoble", REVERSE_OFFSET, "r3", "dir7_ret")  # 8 <= id: the test row's reverse ids skip it
     b.mem("ldob", "r3", LINKED)
     b.cobr("cmpobe", 0, "r3", "dir7_on")
-    b.mem("ldob", "r3", VOTES)
-    b.cobr("cmpobl", 1, "r3", "dir7_ret")               # linked with another cabinet's vote: no screen
+    b.mem("ldob", "r3", LK.IN_GAME if link else VOTES)
+    if link:                                            # stage 4: a linked game shows the screen too
+        b.ctrl("b", "dir7_on")
+    else:
+        b.cobr("cmpobl", 1, "r3", "dir7_ret")           # linked with another cabinet in the game: no screen
     b.label("dir7_on")
     b.reg("mov", STATE_SETUP, "r3")
     b.mem("stob", "r3", S._STATE, g)
@@ -378,7 +393,10 @@ def code(lay: Layout = _PLACEHOLDER) -> i960.Block:
     b.mem("ld", "r3", TIMER)
     b.reg("subo", 1, "r3", "r3")
     b.mem("st", "r3", TIMER)
-    b.cobr("cmpobl", 0, "r3", "dir18_ret")              # 0 < timer: on
+    if link:                                            # the tail: the timer's end leaves 1
+        b.ctrl("b", "dir18_link")
+    else:
+        b.cobr("cmpobl", 0, "r3", "dir18_ret")          # 0 < timer: on
     b.label("dir18_confirm")
     b.mem("lda", "g0", CONFIRM_SOUND)
     b.ctrl("call", SOUND)
@@ -394,7 +412,10 @@ def code(lay: Layout = _PLACEHOLDER) -> i960.Block:
     b.mem("ldos", "r3", HOLD, g)
     b.reg("subo", 1, "r3", "r3")
     b.mem("stos", "r3", HOLD, g)
-    b.cobr("cmpobl", 0, "r3", "dir19_ret")
+    if link:                                            # the tail: the wait, then both choices
+        b.ctrl("b", "dir19_link")
+    else:
+        b.cobr("cmpobl", 0, "r3", "dir19_ret")
     b.mem("ldob", "r3", CHOICE)
     b.cobr("cmpobe", 0, "r3", "dir19_mission")
     b.mem("ldob", "r3", S.COURSE_ID)
@@ -413,7 +434,88 @@ def code(lay: Layout = _PLACEHOLDER) -> i960.Block:
     b.label("table")
     b.code += bytes(4 * STATES)                         # placeholders: _tables fills both from the set's own
     b.label("table_linked")
+    if link:
+        b.code += bytes(4 * STATES)
+        _link_tail(b, g)
     return b
+
+
+def dir_waits(other_state: int) -> bool:
+    """Whether the hold waits on for a cabinet whose select state is `other_state` (v0.5 stage 4, linked play): True
+    while it has not reached the screen (1-7) or is choosing (STATE_SETUP, STATE_RUN); False for 0 (not in a game),
+    the hold (it has chosen) and every state past the screen. The tail of `code(link=True)` is this rule."""
+    return 1 <= other_state < MISSION_SETUP or other_state in (STATE_SETUP, STATE_RUN)
+
+
+def _link_tail(b: i960.Block, g: str) -> None:
+    """code(link=True)'s code after the two tables (so every label of code() keeps its address), reached by branches
+    that replace a 4-byte compare (v0.5 stage 4; docs/follow-ups/v0.5.md, "Stage 4").
+
+    `dir18_link`: the timer's end leaves the timer at 1, never 0, in every game: the main state's select handler
+    starts the race on the first frame the timer is at or below 0 with the select's state at 16 or above (0x3414),
+    which would skip Car Select and Mission Select (Pascal, 3 Dec 2026: "Fix it for everyone").
+    `dir19_link`: when the hold's count ends in a linked game (the link setting on, link.IN_GAME 2 or more), it waits
+    while `dir_waits(link.OTHER_STATE)`, the timer running down and drawn; at the own timer's end (1) it waits on for
+    up to OVERTIME_FRAMES more with the timer at 1 (the final review: the host's screen starts first, so its timer
+    ends while the guest may still be choosing, and the host's id is the race on both: deciding then would take the
+    guest's unconfirmed cursor; the guest's screen ends on its own timer well within the budget, which only a partner
+    frozen on the screen spends). `dir18_link` refills the budget on every tick frame (the screen's first 16 frames
+    always tick). Then reverse is
+    this cabinet's REVERSE and, in a linked game, the other's (link.OTHER_DIR); the id takes + 8 only below 8 (a guest
+    can hold the host's reverse id already: it copies the host's every frame, 0x1b084), then widen_ids' update."""
+    b.label("dir18_link")
+    b.mem("lda", "r4", OVERTIME_FRAMES)                 # the wait's extra budget, full on every tick frame
+    b.mem("stos", "r4", OVERTIME)
+    b.cobr("cmpobl", 0, "r3", "dir18_ret")              # 0 < timer: on
+    b.reg("mov", 1, "r3")
+    b.mem("st", "r3", TIMER)
+    b.ctrl("b", "dir18_confirm")
+
+    b.label("dir19_link")
+    b.cobr("cmpobl", 0, "r3", "dir19_ret")              # the hold's count runs
+    b.mem("ldob", "r4", LINKED)
+    b.cobr("cmpobe", 0, "r4", "dir19_choice")
+    b.mem("ldob", "r4", LK.IN_GAME)
+    b.cobr("cmpobg", 2, "r4", "dir19_choice")           # 2 > cabinets in the game: alone
+    b.mem("ldob", "r4", LK.OTHER_STATE)
+    b.cobr("cmpobe", 0, "r4", "dir19_choice")           # 0: the other is in no game
+    b.cobr("cmpobge", 7, "r4", "dir19_wait")            # 1-7: it has not reached the screen
+    b.cobr("cmpobe", STATE_SETUP, "r4", "dir19_wait")
+    b.cobr("cmpobe", STATE_RUN, "r4", "dir19_wait")     # 17, 18: it is choosing
+    b.ctrl("b", "dir19_choice")
+    b.label("dir19_wait")
+    b.mem("ld", "r5", TIMER)
+    b.cobr("cmpibge", 1, "r5", "dir19_over")            # 1 >= timer: its end (never down to 0)
+    b.reg("subo", 1, "r5", "r5")
+    b.mem("st", "r5", TIMER)
+    b.label("dir19_again")
+    b.reg("mov", 1, "r3")
+    b.mem("stos", "r3", HOLD, g)                        # the count ends again on the next frame
+    b.ctrl("call", DRAW_TIMER)
+    b.ctrl("ret")
+    b.label("dir19_over")                               # past the own timer, the timer at 1: the extra budget
+    b.mem("ldos", "r5", OVERTIME)
+    b.cobr("cmpobe", 0, "r5", "dir19_choice")           # spent: go (a partner frozen on the screen)
+    b.reg("subo", 1, "r5", "r5")
+    b.mem("stos", "r5", OVERTIME)
+    b.ctrl("b", "dir19_again")
+    b.label("dir19_choice")
+    b.mem("ldob", "r3", CHOICE)
+    b.cobr("cmpobe", 0, "r3", "dir19_mission")          # NORMAL here: NORMAL
+    b.mem("ldob", "r4", LINKED)
+    b.cobr("cmpobe", 0, "r4", "dir19_reverse")
+    b.mem("ldob", "r4", LK.IN_GAME)
+    b.cobr("cmpobg", 2, "r4", "dir19_reverse")          # alone: this cabinet's choice
+    b.mem("ldob", "r4", LK.OTHER_DIR)
+    b.cobr("cmpobne", 1, "r4", "dir19_mission")         # the other chose NORMAL (or nothing): NORMAL
+    b.label("dir19_reverse")
+    b.mem("ldob", "r3", S.COURSE_ID)
+    b.cobr("cmpoble", REVERSE_OFFSET, "r3", "dir19_update")  # 8 <= id: already the reverse
+    b.reg("addo", REVERSE_OFFSET, "r3", "r3")
+    b.mem("stob", "r3", S.COURSE_ID)
+    b.label("dir19_update")
+    b.ctrl("call", C.WIDE_CODE)                         # widen_ids' update: the id's shadows
+    b.ctrl("b", "dir19_mission")
 
 
 def _tables(rs: RomSet, blk: i960.Block) -> bytes:
@@ -439,13 +541,15 @@ def patched(rs: RomSet) -> bool:
     return struct.unpack("<I", rs.read_i960(DISPATCH_WORD, 4))[0] == TABLE_AT
 
 
-def patch_direction(rs: RomSet) -> RomSet:
+def patch_direction(rs: RomSet, link: bool = False) -> RomSet:
     """`rs` (with select.patch_select and course.widen_ids) with the direction screen: the code and the new table at
     CODE_AT (free bytes, 0xff), the dispatcher's word at DISPATCH_WORD repointed. DirectionError for a set without the
     select patch or widen_ids, a set already patched, a dispatcher word that is not the stock table's, or code space
-    that is not free."""
+    that is not free. `link` as code()'s (a bool, DirectionError otherwise)."""
     if not isinstance(rs, RomSet):
         raise DirectionError(f"{type(rs).__name__} is not a RomSet")
+    if not isinstance(link, bool):
+        raise DirectionError(f"link {link!r:.60} is not a bool")
     if not S.patched(rs):
         raise DirectionError("the direction screen needs the select patch (select.patch_select) first")
     if not C.widened(rs):
@@ -458,8 +562,9 @@ def patch_direction(rs: RomSet) -> RomSet:
     lay, data = graphics(rs)
     if rs.read_i960(DATA_AT, len(data)) != b"\xff" * len(data):
         raise DirectionError(f"the data bytes at {DATA_AT:#x} (+{len(data)}) are not free")
-    blk = code(lay)
-    body = blk.bytes()[:TABLE_AT - CODE_AT] + _tables(rs, blk)
+    blk = code(lay, link)
+    head = TABLE_AT - CODE_AT
+    body = blk.bytes()[:head] + _tables(rs, blk) + blk.bytes()[head + 8 * STATES:]   # with link, the tail
     if not CODE_AT + len(body) <= S.CODE_FREE[1]:
         raise DirectionError(f"the direction code ({len(body)} bytes) does not fit the select's program run")
     if rs.read_i960(CODE_AT, len(body)) != b"\xff" * len(body):

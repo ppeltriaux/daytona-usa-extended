@@ -45,3 +45,12 @@ def dc_path() -> Path:
     if p is None or not p.is_file():
         pytest.skip("set DAYTONA_DC to the Dreamcast disc .cue or .7z")
     return p
+
+
+@pytest.fixture
+def needs_unidasm():
+    """Skip a test that reads code with MAME's unidasm when it is not built (a fresh install before
+    tools/build-mame.sh; DAYTONA_UNIDASM names another)."""
+    from dtools.arcade import disasm
+    if not disasm.unidasm().exists():
+        pytest.skip(f"unidasm not found at {disasm.unidasm()} (tools/build-mame.sh, or DAYTONA_UNIDASM)")

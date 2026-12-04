@@ -50,6 +50,7 @@ class ConvertedCar(NamedTuple):
     wheel_left: tuple[CarPiece, ...]        # at arcade x < 0
     wheel_right: tuple[CarPiece, ...]
     hubs: tuple[tuple[float, float, float], ...]     # arcade frame: front x < 0, front x > 0, rear x < 0, rear x > 0
+    whole_wheels: tuple[CarPiece, ...] = ()  # the four wheels placed at `hubs` (left, right, left, right): the whole list's
 
 
 def _words(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
@@ -91,15 +92,20 @@ def flat(colour) -> np.ndarray:
     return _words(np.broadcast_to(255.0 * col, (MIN_SIDE, MIN_SIDE, 3)), np.full((MIN_SIDE, MIN_SIDE), 255.0))
 
 
-def _turned(m: pol.Model, indices, offsets=None) -> pol.Model:
-    """The objects `indices` of `m` as one model, turned half round the y axis (x and z negated, the normals too)."""
+def _turned(m: pol.Model, indices, offset=None) -> pol.Model:
+    """The objects `indices` of `m` as one model, turned half round the y axis (x and z negated, the normals too),
+    then moved by `offset` (x, y, z, in the turned frame, before the converter's z negation; None: not moved)."""
+    ox, oy, oz = (0.0, 0.0, 0.0) if offset is None else (float(c) for c in offset)
+
     def vert(v):
         if not isinstance(v, pol.Vertex):
             return v
         n = v.normal
         if all(isinstance(c, float) for c in n):
             n = (0.0 - n[0], n[1], 0.0 - n[2])
-        return replace(v, x=0.0 - v.x, z=0.0 - v.z, normal=n)
+        if offset is None:
+            return replace(v, x=0.0 - v.x, z=0.0 - v.z, normal=n)
+        return replace(v, x=ox - v.x, y=v.y + oy, z=oz - v.z, normal=n)
     objs = []
     for i in indices:
         o = m.objects[i]
@@ -108,9 +114,9 @@ def _turned(m: pol.Model, indices, offsets=None) -> pol.Model:
     return replace(m, objects=tuple(objs))
 
 
-def _part(m: pol.Model, indices, images, bank: dict, baked: list, name: str) -> tuple[CarPiece, ...]:
+def _part(m: pol.Model, indices, images, bank: dict, baked: list, name: str, offset=None) -> tuple[CarPiece, ...]:
     from dtools.convert import build
-    sub = _turned(m, indices)
+    sub = _turned(m, indices, offset)
     where = model.triangle_meshes(sub)
     meshes = {(oi, mi): me for oi, ob in enumerate(sub.objects) for mi, me in enumerate(ob.meshes)}
     face = build._face_colours(sub)
@@ -168,8 +174,12 @@ def convert_car(m: pol.Model, images, hubs, name: str = "car set") -> ConvertedC
     # the Dreamcast's left wheels are at x > 0: the arcade's x < 0 after the mirror
     left = _part(m, (parts.wheels_left[0],), images, bank, baked, name)
     right = _part(m, (parts.wheels_right[0],), images, bank, baked, name)
-    return ConvertedCar(tuple(baked), body, cockpit, left, right,
-                        tuple((0.0 - float(h[0]), float(h[1]), float(h[2])) for h in hubs))
+    placed = tuple((0.0 - float(h[0]), float(h[1]), float(h[2])) for h in hubs)
+    # the four wheels at their hubs: the offset is in the model's frame, whose z the converter negates (model.py)
+    whole = tuple(pc for k, h in enumerate(placed)
+                  for pc in _part(m, ((parts.wheels_left, parts.wheels_right)[k % 2][0],), images, bank, baked, name,
+                                  (h[0], h[1], 0.0 - h[2])))
+    return ConvertedCar(tuple(baked), body, cockpit, left, right, placed, whole)
 
 
 def car_from_disc(disc, car: int) -> ConvertedCar:

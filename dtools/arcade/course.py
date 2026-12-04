@@ -3214,6 +3214,10 @@ CAR_TABLE_ADDR = 0x03FFFE00
 """The cars' table (build.DATA_BASE + build.CAR_TABLE): per choice four words, the body list, the cockpit list, the
 wheel-list table, the hubs."""
 CAR_CHOICES = 5
+CAR_WHOLE_ADDR = CAR_TABLE_ADDR + 0x190
+"""The cars' whole lists (build.CAR_WHOLE): per choice a word, the body list's entries and the four wheels placed at
+their hubs (row 0 zero). A linked cabinet puts its car's in the car's detail lists, which the game sends to the other
+cabinet with the car: the other cabinet draws the car from them, as it draws the field (v0.5 stage 3)."""
 CAR_HANDLING_ADDR = 0x03FFFD00
 """The cars' handling rows (build.DATA_BASE + build.CAR_HANDLING): per choice CAR_HANDLING_WORDS words, four gear
 ratios then the four times the car's torque factor; row 0 the arcade's own (GEAR_RATIOS) twice."""
@@ -3279,7 +3283,7 @@ def _car_default(default) -> int:
     return default
 
 
-def car_code(default: int = 0, cap: int = OBC) -> tuple[i960.Block, dict[str, int]]:
+def car_code(default: int = 0, cap: int = OBC, link: bool = False) -> tuple[i960.Block, dict[str, int]]:
     """(the code at CAR_CODE, name -> the address of each site's hook; "cap" the far view's). The choice is the byte
     at CAR_CHOICE_RAM, or the constant `default` when that is 1-4 (stage 1: one car forced, no screen).
 
@@ -3293,7 +3297,15 @@ def car_code(default: int = 0, cap: int = OBC) -> tuple[i960.Block, dict[str, in
     - parts: with a choice, ret (the two part lists and the cabinet's number are the Hornet's); else the site's `lda`.
     - hubs, hubs2, wheels, wheels2: the row's hubs / wheel-list table with a choice, else the site's table.
     - attract: the site's store, and the choice byte cleared (the attract demo drives the Hornet).
-    - cap: with a choice the frame's polygon cap is `cap` whatever the course id (the far view's store)."""
+    - cap: with a choice the frame's polygon cap is `cap` whatever the course id (the far view's store).
+
+    With `link` (v0.5 stage 2, linked cabinets) the player's car in the installs and after damage is the one the
+    pointer at link.OWN_CAR names, whatever its ident (on a linked cabinet the ident is the cabinet's position in the
+    group, 0 only on the host), and a car of another cabinet (ident below link.IN_GAME) keeps the game's lists (they
+    arrive over the link). Stage 3: with two cabinets or more in the game the field's substitution and the cap read
+    the choice as the own or, when that is 0, the other cabinet's (link.OTHER_CAR), and the player's detail lists
+    take the chosen car's whole list (CAR_WHOLE_ADDR) in place of its body list."""
+    from dtools.arcade import link as LK
     default = _car_default(default)
     if not isinstance(cap, int) or isinstance(cap, bool) or not OBC <= cap <= CAP_MAX:
         raise CourseError(f"car cap {cap!r} is not {OBC}..{CAP_MAX}")
@@ -3321,9 +3333,23 @@ def car_code(default: int = 0, cap: int = OBC) -> tuple[i960.Block, dict[str, in
     b.mem("ld", "r3", CAR_COCKPITS, None, "r15", 4)
     b.mem("st", "r3", 0x84, "r9")
     b.mem("ldob", "r4", 0x4, "r9")
-    b.cobr("cmpobe", 0, "r4", "install_player")
+    if link:
+        b.mem("ld", "r6", LK.OWN_CAR)
+        b.cobr("cmpobe", "r6", "r9", "install_player")
+        b.mem("ldob", "r6", LK.IN_GAME)
+        b.cobr("cmpobl", "r4", "r6", "install_out")     # ident < cabinets in the game: another cabinet's car
+    else:
+        b.cobr("cmpobe", 0, "r4", "install_player")
     choice("r5")                                     # an opponent: with a Dreamcast car chosen, the Dreamcast field's
-    b.cobr("cmpobe", 0, "r5", "install_out")
+    if link:                                         # either cabinet's: the own choice, else the other's in a game of two
+        b.cobr("cmpobne", 0, "r5", "install_field")
+        b.mem("ldob", "r5", LK.IN_GAME)
+        b.cobr("cmpobg", 2, "r5", "install_out")
+        b.mem("ldob", "r5", LK.OTHER_CAR)
+        b.cobr("cmpobe", 0, "r5", "install_out")
+        b.label("install_field")
+    else:
+        b.cobr("cmpobe", 0, "r5", "install_out")
     b.reg("shlo", 4, "r4", "r4")
     for k, off in enumerate((0x80, 0x7C, 0x78)):
         b.mem("ld", "r3", FIELD_TABLE_ADDR + 4 * k, "r4")
@@ -3347,10 +3373,19 @@ def car_code(default: int = 0, cap: int = OBC) -> tuple[i960.Block, dict[str, in
     b.mem("st", "r3", 0x84, "r9")
     b.mem("ld", "r3", CAR_TABLE_ADDR, "r4")
     b.mem("st", "r3", 0x14, "r9")
+    if link:                                         # a linked game: the whole list (the other cabinet draws it)
+        b.mem("ldob", "r6", LK.IN_GAME)
+        b.cobr("cmpoble", 2, "r6", "install_whole")
+    b.label("install_detail")
     for off in (0x80, 0x7C, 0x78, 0x74):             # and where the game draws the player as it draws the field (its
         b.mem("st", "r3", off, "r9")                 # spawn record's lists: after a crash the Hornet's showed)
     b.label("install_out")
     b.ctrl("ret")
+    if link:
+        b.label("install_whole")
+        b.reg("shro", 2, "r4", "r5")                 # the choice x 4
+        b.mem("ld", "r3", CAR_WHOLE_ADDR, "r5")
+        b.ctrl("b", "install_detail")
 
     at["damage"] = b.here                            # the game's routine in a frame of its own, then the lists back
     b.ctrl("call", "damage_own")
@@ -3365,8 +3400,12 @@ def car_code(default: int = 0, cap: int = OBC) -> tuple[i960.Block, dict[str, in
     b.ctrl("b", CAR_DAMAGE + 8)
     b.label("reinstall")                             # the player's car with a choice: its row's lists again
     b.mem("ld", "r9", CAR_SCRATCH_RAM)
-    b.mem("ldob", "r4", 0x4, "r9")
-    b.cobr("cmpobne", 0, "r4", "install_out")
+    if link:
+        b.mem("ld", "r4", LK.OWN_CAR)
+        b.cobr("cmpobne", "r4", "r9", "install_out")
+    else:
+        b.mem("ldob", "r4", 0x4, "r9")
+        b.cobr("cmpobne", 0, "r4", "install_out")
     choice("r4")
     b.cobr("cmpobe", 0, "r4", "install_out")
     b.reg("shlo", 4, "r4", "r4")
@@ -3399,7 +3438,13 @@ def car_code(default: int = 0, cap: int = OBC) -> tuple[i960.Block, dict[str, in
 
     at["cap"] = b.here
     choice("r4")
+    if link:                                         # either cabinet's choice, as the field's (r4 only: the far view's
+        b.cobr("cmpobne", 0, "r4", "cap_set")        # registers are live here)
+        b.mem("ldob", "r4", LK.IN_GAME)
+        b.cobr("cmpobg", 2, "r4", "cap_own")
+        b.mem("ldob", "r4", LK.OTHER_CAR)
     b.cobr("cmpobe", 0, "r4", "cap_own")
+    b.label("cap_set")
     b.mem("lda", "r3", cap)
     b.label("cap_own")
     b.mem("st", "r3", POLYGON_CAP_RAM)
@@ -3425,10 +3470,10 @@ def car_chosen(rs: RomSet) -> bool:
     return rs.read_i960(site, 4) == i960.ctrl("b", CAR_CODE - site)
 
 
-def car_choice(rs: RomSet, default: int = 0, cap: int = CAP_MAX - 2000) -> RomSet:
+def car_choice(rs: RomSet, default: int = 0, cap: int = CAP_MAX - 2000, link: bool = False) -> RomSet:
     """`rs` (with the far view) with the car choice: CAR_CODE written and each site's instruction replaced by a
     branch to its hook (the site's second word kept), the far view's cap store among them. `default` 1-4 forces that
-    car (no screen needed); 0 reads CAR_CHOICE_RAM. CourseError for `rs` not a RomSet with the far view, one that
+    car (no screen needed); 0 reads CAR_CHOICE_RAM; `link` as car_code's. CourseError for `rs` not a RomSet with the far view, one that
     carries the choice already, a site that does not hold its instruction, a CAR_CODE that is not free (0xff), a
     default outside 0-4 or a cap outside OBC..CAP_MAX."""
     if not isinstance(rs, RomSet):
@@ -3437,7 +3482,7 @@ def car_choice(rs: RomSet, default: int = 0, cap: int = CAP_MAX - 2000) -> RomSe
         raise CourseError("car_choice needs the far view (its cap store is hooked)")
     if car_chosen(rs):
         raise CourseError("car_choice: the set carries the car choice already")
-    block, at = car_code(default, cap)
+    block, at = car_code(default, cap, link)
     code = block.bytes()
     if len(code) > CAR_SIZE:
         raise CourseError(f"car_choice: {len(code)} code bytes do not fit CAR_SIZE {CAR_SIZE}")

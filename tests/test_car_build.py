@@ -128,3 +128,48 @@ def test_car_set_field(disc):  # noqa: F811
     assert all(home[0] <= k < home[1] or build.FIELD_TABLE <= k < build.CAR_TABLE + build.CAR_TABLE_SIZE
                for k in np.nonzero(a != b)[0])
     assert out.program == rs.program and out.copro_data == rs.copro_data
+
+
+def _box_centre(rs, p, records: int) -> tuple[float, float]:
+    """The x and z centre of the bounding box of the object list entry `p`'s points (its seeds and records)."""
+    obj = P.decode_object(rs.polygons, p.oba & rs.poly_mask(), records)
+    pts = [obj.seed0, obj.seed1] + [q for r in obj.records for q in (r.p0, r.p1) if q is not None]
+    return tuple((min(q[i] for q in pts) + max(q[i] for q in pts)) / 2 for i in (0, 2))
+
+
+def test_whole_list(disc):  # noqa: F811
+    """car_set's `whole` (v0.5 stage 3): each car also gets a whole list, the one a linked cabinet sends in its car's
+    detail lists so the other cabinet draws the car with its wheels: the body list's entries (the same objects), then
+    the four wheels placed at their hubs (the left wheel at hubs 0 and 2, the right at 1 and 3). Its address is at
+    CAR_WHOLE + 4 * car (course.CAR_WHOLE_ADDR); without `whole` that span stays free and car_entry's whole is 0;
+    the other lists are the same bytes with or without it."""
+    stock = _romset()
+    if stock is None:
+        pytest.skip("set DAYTONA_ROMDIR to a directory containing daytona.zip")
+    assert build.CAR_WHOLE == 0x190 and build.CAR_HUBS + 48 * 5 <= build.CAR_WHOLE
+    assert build.CAR_WHOLE + 4 * 5 <= build.CAR_TABLE_SIZE
+    assert C.CAR_WHOLE_ADDR == C.CAR_TABLE_ADDR + build.CAR_WHOLE
+    rs = C.patch_library_bound(stock.as_custom())
+    plain, out = build.car_set(rs, disc, (1,)), build.car_set(rs, disc, (1,), whole=True)
+    assert plain.data[build.CAR_TABLE + build.CAR_WHOLE:build.CAR_TABLE + build.CAR_WHOLE + 20] == b"\xff" * 20
+    assert build.car_entry(plain, 1).whole == 0
+    e, ep = build.car_entry(out, 1), build.car_entry(plain, 1)
+    assert e._replace(whole=0) == ep
+    assert struct.unpack_from("<I", out.data, build.CAR_TABLE + build.CAR_WHOLE + 4)[0] == e.whole
+    for lst in (e.body, e.cockpit, e.wheels[0], e.wheels[1]):
+        assert C.encode_object_list(C.object_list(out, lst, "car list")) == \
+            C.encode_object_list(C.object_list(plain, lst, "car list"))
+    conv = ccar.car_from_disc(disc, 1)
+    body = C.object_list(out, e.body, "car list")
+    whole = C.object_list(out, e.whole, "whole list")
+    assert len(whole) == len(body) + 4
+    assert [(p.oba, p.tpa, p.tha) for p in whole[:len(body)]] == [(p.oba, p.tpa, p.tha) for p in body]
+    wheels = {0: C.object_list(out, e.wheels[0], "car list")[0], 1: C.object_list(out, e.wheels[1], "car list")[0]}
+    pieces = {0: conv.wheel_left[0], 1: conv.wheel_right[0]}
+    for k, p in enumerate(whole[len(body):]):
+        side = k % 2
+        assert p.oba not in {q.oba for q in body} | {wheels[0].oba, wheels[1].oba}
+        n = len(pieces[side].obj.records)
+        cx, cz = _box_centre(out, p, n)
+        ox, oz = _box_centre(out, wheels[side], n)
+        assert abs(cx - ox - conv.hubs[k][0]) < 1e-3 and abs(cz - oz - conv.hubs[k][2]) < 1e-3, (k, cx, cz)

@@ -386,3 +386,14 @@ def test_progress_log_refused_with_trace_log(tmp_path, romset_zip):
     with pytest.raises(MameError, match="DAYTONA_PROGRESS_LOG cannot be combined"):
         run_mame(LUA_DIR / "autoplay.lua", 1, tmp_path / "run", romset_zip.parent,
                  env={"DAYTONA_PROGRESS_LOG": str(tmp_path / "p.txt"), "DAYTONA_TRACE_LOG": str(tmp_path / "t.txt")})
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: a shell-script fake MAME / pgrep and ps (dtools does not run MAME for players)")
+def test_run_mame_opens_no_window(tmp_path, no_other_mame):
+    """A test run's MAME gets SDL's dummy video driver (SDL_VIDEODRIVER=dummy): with -video none alone, macOS still
+    gave each MAME a window and a Dock icon. A caller's env can still set the variable."""
+    mame = _fake_mame(tmp_path, 'echo "$SDL_VIDEODRIVER" > sdl.txt\necho "Average speed: 100%"\n')
+    run_mame(tmp_path / "x.lua", 1, tmp_path / "run", tmp_path, mame=mame)
+    assert (tmp_path / "run" / "sdl.txt").read_text().split() == ["dummy"]
+    run_mame(tmp_path / "x.lua", 1, tmp_path / "run", tmp_path, env={"SDL_VIDEODRIVER": "cocoa"}, mame=mame)
+    assert (tmp_path / "run" / "sdl.txt").read_text().split() == ["cocoa"]

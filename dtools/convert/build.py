@@ -3585,6 +3585,10 @@ already relative to the arcade's Hornet)."""
 GEAR_RATIOS_AT = 0x86F780
 CAR_WHEELS = 0x50
 CAR_HUBS = 0xA0
+CAR_WHOLE = 0x190
+"""In the cars' table, per car a u32 (row 0 zero): the address of its whole list (car_set's `whole`), the body list's
+entries then the four wheels placed at the hubs, which a linked cabinet puts in its car's detail lists for the other
+cabinet to draw (course.CAR_WHOLE_ADDR; v0.5 stage 3)."""
 CAR_TEXTURES = CUSTOM_FREE["textures"][1]
 """The run the cars' texels, texture headers and texture points take: the textures region's second custom area."""
 
@@ -3601,6 +3605,7 @@ class CarEntry(NamedTuple):
     cockpit: int
     wheels: tuple[int, int, int, int]
     hubs: tuple[tuple[float, float, float], ...]
+    whole: int = 0                  # the whole list's address, 0 when not filed (car_set without `whole`)
 
 
 def _car_header(tex: np.ndarray, base: int, checker: bool) -> bytes:
@@ -3613,12 +3618,14 @@ def _car_header(tex: np.ndarray, base: int, checker: bool) -> bytes:
     return struct.pack("<4H", h0, 0, base & 0xFFFF, base >> 16)
 
 
-def car_set(rs: RomSet, disc, cars=(1,), field: bool = False) -> RomSet:
+def car_set(rs: RomSet, disc, cars=(1,), field: bool = False, whole: bool = False) -> RomSet:
     """`rs` (a custom set with the library bound patched: the release chain's) with the Dreamcast cars `cars`
     (choices 1-4, each once) converted from `disc` (`convert.car.car_from_disc`) and filed: the baked texels, then per
     piece its texture headers (one per drawn record) and texture points in CAR_TEXTURES; the objects in the custom
     polygon area (NEW_ID_RUNS); the body, cockpit and two wheel lists in the list home (tgp.DATA_FREE); the car's row,
-    wheel-list table and hubs in CAR_TABLE. ConvertError for an `rs` that is not a custom RomSet, `cars` that are not
+    wheel-list table and hubs in CAR_TABLE. With `whole` (v0.5 stage 3) each car also gets a whole list in the list
+    home, the body list's entries then its four placed wheels' (`ConvertedCar.whole_wheels`), at CAR_WHOLE + 4 *
+    car. ConvertError for an `rs` that is not a custom RomSet, `cars` that are not
     distinct choices 1-4, a set that holds cars already (all are filed in one call), or room that is short (naming
     the run)."""
     from dtools.convert import car as ccar
@@ -3636,6 +3643,8 @@ def car_set(rs: RomSet, disc, cars=(1,), field: bool = False) -> RomSet:
     busy: list[tuple[str, int, int]] = []              # every span placed in this call, across the cars
     if not isinstance(field, bool):
         raise ConvertError(f"car_set: field {field!r:.40} is not a bool")
+    if not isinstance(whole, bool):
+        raise ConvertError(f"car_set: whole {whole!r:.40} is not a bool")
     for car in cars:
         conv = ccar.car_from_disc(disc, int(car))
         patches: dict[tuple[str, int], bytes] = {}
@@ -3647,9 +3656,8 @@ def car_set(rs: RomSet, disc, cars=(1,), field: bool = False) -> RomSet:
             return at
 
         bases = [place("textures", CAR_TEXTURES, t.astype("<u2").tobytes(), "texels") // 2 for t in conv.textures]
-        lists = []
-        for pieces, what in ((conv.body, "body"), (conv.cockpit, "cockpit"), (conv.wheel_left, "left wheel"),
-                             (conv.wheel_right, "right wheel")):
+
+        def file_pieces(pieces, what):
             entries = []
             for pc in pieces:
                 heads = b"".join(_car_header(conv.textures[t], bases[t], chk)
@@ -3660,11 +3668,21 @@ def car_set(rs: RomSet, disc, cars=(1,), field: bool = False) -> RomSet:
                 oba = place("polygons", NEW_ID_RUNS["polygons"], struct.pack(f"<{len(words)}I", *words),
                             f"{what} object") // 4
                 entries.append((0x800000 | oba, tpa, tha, len(pc.obj.records)))
+            return entries
+
+        def file_list(entries, what):
             need = C.OBJECT_ENTRY_SIZE * len(entries) + 4
             at = DATA_BASE + _first_fit(rs, "data", tgp.DATA_FREE, need, f"car {car}: {what} list", tuple(busy))
             busy.append(("data", at - DATA_BASE, need))
             patches[("data", at - DATA_BASE)] = C.encode_object_list(object_list_at(at, entries))
-            lists.append(at)
+            return at
+
+        lists, body_entries = [], None
+        for pieces, what in ((conv.body, "body"), (conv.cockpit, "cockpit"), (conv.wheel_left, "left wheel"),
+                             (conv.wheel_right, "right wheel")):
+            entries = file_pieces(pieces, what)
+            body_entries = entries if body_entries is None else body_entries
+            lists.append(file_list(entries, what))
         body, cockpit, left, right = lists
         try:
             hd = dcar_handling(disc.read("1ST_READ.BIN"), int(car))
@@ -3678,6 +3696,10 @@ def car_set(rs: RomSet, disc, cars=(1,), field: bool = False) -> RomSet:
         patches[("data", row)] = struct.pack("<4I", body, cockpit, DATA_BASE + wheels, DATA_BASE + hubs)
         patches[("data", wheels)] = struct.pack("<4I", left, right, left, right)
         patches[("data", hubs)] = struct.pack("<12f", *(v for h in conv.hubs for v in h))
+        if whole:
+            at = file_list(body_entries + file_pieces(conv.whole_wheels, "placed wheels"), "whole")
+            patches[("data", CAR_TABLE + CAR_WHOLE + 4 * car)] = struct.pack("<I", at)
+            patches[("data", CAR_TABLE + CAR_WHOLE)] = b"\0" * 4
         rs = rs.with_patches(patches)
     return _field_set(rs, disc, busy) if field else rs
 
@@ -3760,8 +3782,9 @@ def car_entry(rs: RomSet, car: int) -> CarEntry:
     if (wheels, hubs) != (DATA_BASE + CAR_TABLE + CAR_WHEELS + 16 * car, DATA_BASE + CAR_TABLE + CAR_HUBS + 48 * car):
         raise ConvertError(f"car_entry: car {car} is not filed in this set")
     h = struct.unpack_from("<12f", rs.data, hubs - DATA_BASE)
+    w = struct.unpack_from("<I", rs.data, CAR_TABLE + CAR_WHOLE + 4 * car)[0]
     return CarEntry(body, cockpit, struct.unpack_from("<4I", rs.data, wheels - DATA_BASE),
-                    tuple(h[3 * k:3 * k + 3] for k in range(4)))
+                    tuple(h[3 * k:3 * k + 3] for k in range(4)), 0 if w == 0xFFFFFFFF else w)
 
 
 def car_room(before: RomSet, after: RomSet) -> str:

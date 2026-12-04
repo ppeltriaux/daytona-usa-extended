@@ -129,16 +129,19 @@ def test_release_chain_direction(monkeypatch):
     _record_long_times(monkeypatch, calls)
     monkeypatch.setattr(build, "pit_stalls", lambda s, d, n, v="": calls.append(
         ("pit_stalls", (s, d, n) + ((v,) if v else ()), ())) or f"{s}+p{n}{v}")
-    monkeypatch.setattr(D, "patch_direction", lambda s: calls.append(("patch_direction", (s,), ())) or f"{s}+dir")
+    monkeypatch.setattr(D, "patch_direction", lambda s, link=False: calls.append(
+        ("patch_direction", (s,), (("link", True),) if link else ())) or f"{s}+dir")
     monkeypatch.setattr(C, "patch_pit_heading", lambda s: calls.append(("patch_pit_heading", (s,), ())) or f"{s}+h")
     monkeypatch.setattr(build, "far_viewed_set", lambda s: calls.append(("far_viewed_set", (s,), ()))
                         or f"viewed_set#{len(calls)}")
+    from dtools.arcade import linksend
+    monkeypatch.setattr(linksend, "patch_send", lambda s: calls.append(("patch_send", (s,), ())) or f"{s}+send")
     # v0.3: the far view by default; far_view=False is v0.2's chain (thinned models, viewed_set with REVERSE_VIEW)
     R.release_set(rs, dc, far_view=False)
     v02, calls[:] = list(calls), []
     assert all("thin" not in dict(c[2]) and "depth" not in dict(c[2]) for c in v02 if c[0] == "converted_set")
     assert v02[-2][0] == "viewed_set" and v02[-2][1][1] is build.REVERSE_VIEW and v02[-1][0] == "patch_direction"
-    assert "far_viewed_set" not in [c[0] for c in v02]
+    assert "far_viewed_set" not in [c[0] for c in v02] and "patch_send" not in [c[0] for c in v02]
     for bad in ({"far_view": 1}, {"far_view": True, "direction": False}):
         with pytest.raises(R.ReleaseError):
             R.release_set(rs, dc, **bad)
@@ -148,6 +151,7 @@ def test_release_chain_direction(monkeypatch):
     plain, calls[:] = list(calls), []
     R.release_set(rs, dc)
     names = [c[0] for c in calls]
+    assert "patch_send" not in names                    # only with link=True
     assert names[:8] == [c[0] for c in plain[:8]] and names[8:16] == ["converted_set"] * 8
     assert all("road_copy" not in dict(c[2]) for c in plain if c[0] == "converted_set")   # v0.1.2's chain: no copy
     # v0.2's select maps, faceted (selmap.facets), with the screen only: without it, v0.1.2's painted maps
@@ -179,6 +183,24 @@ def test_release_chain_direction(monkeypatch):
     view = calls[-2]
     assert view[0] == "far_viewed_set" and len(view[1]) == 1
     assert calls[-1] == ("patch_direction", (f"viewed_set#{recorded - 1}",), ())
+    calls[:] = []                                       # v0.5: link=True reaches the screen's guard, and only then
+    R.release_set(rs, dc, link=True)
+    assert calls[-2][0] == "patch_direction" and calls[-2][2] == (("link", True),)
+    assert calls[-1] == ("patch_send", (calls[-2][1][0] + "+dir",), ())     # stage 1: the choices sent, last
+    from dtools.arcade import carscreen
+    monkeypatch.setattr(build, "car_set", lambda s, d, cars, field=False, **kw: calls.append(
+        ("car_set", (s,), tuple(sorted(kw.items())))) or f"{s}+cars")
+    monkeypatch.setattr(C, "car_choice", lambda s, **kw: calls.append(("car_choice", (s,), tuple(sorted(kw.items()))))
+                        or f"{s}+choice")
+    monkeypatch.setattr(carscreen, "patch_cars", lambda s, cap, **kw: calls.append(
+        ("patch_cars", (s, cap), tuple(sorted(kw.items())))) or f"{s}+screen")
+    for link, want in ((False, ()), (True, (("link", True),))):     # stage 2: the car steps take the link flag
+        calls[:] = []
+        R.release_set(rs, dc, car=0, link=link)
+        assert [c[0] for c in calls[-3:]] == ["car_set", "car_choice", "patch_cars"]
+        assert calls[-3][2] == ((("whole", True),) if link else ())     # stage 3: the whole lists, with link only
+        assert dict(calls[-2][2]) == {"default": 0, "cap": build.POLYGON_CAP, **dict(want)}
+        assert calls[-1][2] == want
 
 
 def _select_bytes(rs: RomSet, entries) -> set[tuple[str, int]]:

@@ -34,6 +34,7 @@ from dtools.arcade import course as C
 from dtools.arcade import dirgfx as G
 from dtools.arcade import dirscreen as D
 from dtools.arcade import i960
+from dtools.arcade import link as LK
 from dtools.arcade import select as S
 from dtools.arcade import tiles as TL
 from dtools.arcade.errors import DecodeError
@@ -173,15 +174,31 @@ def _geo(b: i960.Block, op: int, *regs: str) -> None:
 PUSH, POP, IDENTITY, TRANSLATE, SCALE, ROT_X, ROT_Y = 0x05, 0x06, 0x10, 0x12, 0x13, 0x14, 0x15
 
 
-def code(lay: Layout = _PLACEHOLDER, cap: int = C.CAP_MAX - 2000) -> i960.Block:
+def waits(other_state: int) -> bool:
+    """Whether the hold waits on for a cabinet whose select state is `other_state` (linked play): True while it has
+    not reached the screen (1-7), is still on Course Direction (dirscreen's 17-19: v0.5 stage 4 shows it to a linked
+    game) or is choosing (STATE_SETUP, STATE_RUN); False for 0 (not in a game), the hold itself (it has chosen) and
+    every state past the screens. The code of `code(link=True)` is this rule."""
+    return 1 <= other_state < D.MISSION_SETUP or D.STATE_SETUP <= other_state <= STATE_RUN
+
+
+def code(lay: Layout = _PLACEHOLDER, cap: int = C.CAP_MAX - 2000, link: bool = False) -> i960.Block:
     """The screen's code at CODE_AT for the graphics at `lay`, then the two tables' room. Its length is the same for
-    every layout."""
+    every layout.
+
+    With `link` (v0.5 stages 2 and 4): a game of two cabinets or more reaches this screen after Course Direction, as
+    a lone one does (dirscreen.code(link=True) shows the direction screen to it); when the hold's count ends in such
+    a game it waits on while `waits(the other cabinet's state byte, link.OTHER_STATE)` and the timer is above 1, the
+    timer running down and the cars drawn. The game's main state leaves the select for the race on the first frame
+    the timer reads 0 with the select's state at 16 or above (0x3414; measured on this screen: both cabinets began
+    the race from state 22 with the select unfinished), so in every game the timer's end leaves it at 1 and the wait
+    ends at 1 (Pascal, 3 Dec 2026: "Fix it for everyone": a lone player's timeout reaches Mission Select)."""
     b = i960.Block(CODE_AT)
     g = "g13"
 
     b.label("car7")                                     # every game: the Hornet, then the direction screen's wrapper
-    b.reg("mov", 0, "r3")
-    b.mem("stob", "r3", CHOICE)
+    b.reg("mov", 0, "r3")                               # (with link the direction screen shows to a linked game
+    b.mem("stob", "r3", CHOICE)                         # too, v0.5 stage 4, and Car Select follows it, car19)
     b.ctrl("b", D._BLOCK.labels["dir7"])
 
     b.label("car19")                                    # the direction screen's hold; its hand-over comes here
@@ -329,6 +346,12 @@ def code(lay: Layout = _PLACEHOLDER, cap: int = C.CAP_MAX - 2000) -> i960.Block:
     b.mem("st", "r3", D.TIMER)
     b.cobr("cmpobl", 0, "r3", "car21_ret")
     b.label("car21_confirm")
+    if link:                                            # every game: the timer never reads 0 on the screen (the main
+        b.mem("ld", "r3", D.TIMER)                      # state leaves the select when it does, see `code`)
+        b.cobr("cmpobne", 0, "r3", "car21_sound")
+        b.reg("mov", 1, "r3")
+        b.mem("st", "r3", D.TIMER)
+        b.label("car21_sound")
     b.mem("lda", "g0", D.CONFIRM_SOUND)
     b.ctrl("call", D.SOUND)
     b.mem("lda", "r3", D.HOLD_FRAMES)
@@ -346,6 +369,27 @@ def code(lay: Layout = _PLACEHOLDER, cap: int = C.CAP_MAX - 2000) -> i960.Block:
     b.ctrl("call", "car_draw")
     b.ctrl("ret")
     b.label("car22_over")
+    if link:
+        b.mem("ldob", "r3", D.LINKED)
+        b.cobr("cmpobe", 0, "r3", "car22_go")
+        b.mem("ldob", "r3", LK.IN_GAME)
+        b.cobr("cmpobg", 2, "r3", "car22_go")
+        b.mem("ld", "r4", D.TIMER)
+        b.cobr("cmpibge", 1, "r4", "car22_go")          # 1 >= timer: its end (never down to 0)
+        b.mem("ldob", "r3", LK.OTHER_STATE)
+        b.cobr("cmpobe", 0, "r3", "car22_go")
+        b.cobr("cmpobg", D.MISSION_SETUP, "r3", "car22_wait")   # 1-7: it has not reached the screens
+        b.cobr("cmpobg", D.STATE_SETUP, "r3", "car22_go")       # 8-16: past them
+        b.cobr("cmpobl", STATE_RUN, "r3", "car22_go")           # 17-21 wait: on Course Direction or choosing
+        b.label("car22_wait")
+        b.reg("subo", 1, "r4", "r4")
+        b.mem("st", "r4", D.TIMER)
+        b.reg("mov", 1, "r3")
+        b.mem("stos", "r3", D.HOLD, g)                  # the count ends again on the next frame
+        b.ctrl("call", "car_draw")
+        b.ctrl("call", D.DRAW_TIMER)
+        b.ctrl("ret")
+        b.label("car22_go")
     b.ctrl("call", D.FRAME_SETUP)                       # an empty list: the cars do not stay over Mission Select
     b.ctrl("call", D.MISSION_LAYERS)
     b.mem("ld", "r3", D.SAVED_TIMER)
@@ -364,6 +408,8 @@ def code(lay: Layout = _PLACEHOLDER, cap: int = C.CAP_MAX - 2000) -> i960.Block:
 _BLOCK = code()
 TABLE_AT = _BLOCK.labels["table"]
 LINKED_TABLE_AT = _BLOCK.labels["table_linked"]
+LINK_TABLE_AT = code(link=True).labels["table"]
+"""The single table's address in the code of `code(link=True)` (longer, so its tables lie further on)."""
 
 
 def _tables(rs: RomSet, blk: i960.Block) -> bytes:
@@ -383,13 +429,13 @@ def patched(rs: RomSet) -> bool:
     """True when the dispatcher reads the Car Select table."""
     if not isinstance(rs, RomSet):
         raise CarScreenError(f"{type(rs).__name__} is not a RomSet")
-    return struct.unpack("<I", rs.read_i960(D.DISPATCH_WORD, 4))[0] == TABLE_AT
+    return struct.unpack("<I", rs.read_i960(D.DISPATCH_WORD, 4))[0] in (TABLE_AT, LINK_TABLE_AT)
 
 
-def patch_cars(rs: RomSet, cap: int = C.CAP_MAX - 2000) -> RomSet:
+def patch_cars(rs: RomSet, cap: int = C.CAP_MAX - 2000, link: bool = False) -> RomSet:
     """`rs` (with the Course Direction screen and the car choice reading its byte: course.car_choice with default 0)
     with the Car Select screen: its graphics at DATA_AT, its code and tables at CODE_AT, the two dispatchers' words
-    repointed. CarScreenError for a set without the direction screen or the car choice, a car choice with a forced
+    repointed; `link` as `code`'s, on a set whose car choice was made with it. CarScreenError for a set without the direction screen or the car choice, a car choice with a forced
     car, a set already patched, a Hornet body list that is not the arcade's, or space that is not free."""
     if not isinstance(rs, RomSet):
         raise CarScreenError(f"{type(rs).__name__} is not a RomSet")
@@ -399,21 +445,22 @@ def patch_cars(rs: RomSet, cap: int = C.CAP_MAX - 2000) -> RomSet:
         raise CarScreenError("the set already has the Car Select screen")
     if not C.car_chosen(rs):
         raise CarScreenError("the Car Select screen needs the car choice (course.car_choice) first")
-    block0 = C.car_code(0, cap)[0].bytes()
+    block0 = C.car_code(0, cap, link)[0].bytes()
     if rs.read_i960(C.CAR_CODE, len(block0)) != block0:
-        raise CarScreenError("the car choice does not read the choice byte (course.car_choice with default 0 and "
-                             "this cap)")
+        raise CarScreenError("the car choice does not read the choice byte (course.car_choice with default 0, "
+                             "this cap and this link)")
     if struct.unpack("<I", rs.read_i960(C.CAR_BODIES + 8, 4))[0] != HORNET_BODY:
         raise CarScreenError(f"the Hornet's body list is not {HORNET_BODY:#x}")
     lay, data = graphics(rs)
     if rs.read_i960(DATA_AT, len(data)) != b"\xff" * len(data):
         raise CarScreenError(f"the data bytes at {DATA_AT:#x} (+{len(data)}) are not free")
-    blk = code(lay, cap)
-    body = blk.bytes()[:TABLE_AT - CODE_AT] + _tables(rs, blk)
+    blk = code(lay, cap, link)
+    table = blk.labels["table"]
+    body = blk.bytes()[:table - CODE_AT] + _tables(rs, blk)
     if len(body) > CODE_SIZE:
         raise CarScreenError(f"the screen's code ({len(body)} bytes) does not fit CODE_SIZE {CODE_SIZE}")
     if rs.read_i960(CODE_AT, CODE_SIZE) != b"\xff" * CODE_SIZE:
         raise CarScreenError(f"the program bytes at {CODE_AT:#x} (+{CODE_SIZE:#x}) are not free")
     return rs.with_patches({C.rom_word_at(DATA_AT): data, C.rom_word_at(CODE_AT): body,
-                            C.rom_word_at(D.DISPATCH_WORD): struct.pack("<I", TABLE_AT),
-                            C.rom_word_at(D.LINKED_WORD): struct.pack("<I", LINKED_TABLE_AT)})
+                            C.rom_word_at(D.DISPATCH_WORD): struct.pack("<I", table),
+                            C.rom_word_at(D.LINKED_WORD): struct.pack("<I", blk.labels["table_linked"])})

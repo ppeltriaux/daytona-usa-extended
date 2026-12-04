@@ -1949,3 +1949,8 @@ entries of each section):
   the place record's pad (0, no reader); the marker routines' choice (`0x5fe588`, `0x540027`) and the marker lists
   were read, not traced. The outline's texture points (flat polygons: read by the rasterizer, never sampled) are
   covered with every `tpa` since Phase 7.
+
+## The link
+
+Linked cabinets (the frame a cabinet sends, the group and its host, the 0x40-byte record at `0x540c00` byte by byte,
+the count of cabinets in the game at `0x540027`): `docs/spike/2026-12-link.md`, constants in `dtools/arcade/link.py`.
