@@ -141,6 +141,15 @@ def test_parse_cars(tmp_path):
         pair.parse_cars(log)
 
 
+def test_parse_writes(tmp_path):
+    log = tmp_path / "link.txt"
+    log.write_text("L 600 0 3 1 2 1 0\nW 3641 14 2848c00 17194\nW 3641 80 2660b74 3f634\nW 3642 14\n")
+    assert pair.parse_writes(log) == [pair.Write(3641, 0x14, 0x2848C00, 0x17194),
+                                      pair.Write(3641, 0x80, 0x2660B74, 0x3F634)]
+    log.write_text("L 600 0 3 1 2 1 0\n")
+    assert pair.parse_writes(log) == []
+
+
 def test_parse_dump(tmp_path):
     log = tmp_path / "link.txt"
     log.write_text("L 600 0 3 1 2 1 0\nD 2500 501b80 0a0b0c\nD 2500 501c00 ff\n")

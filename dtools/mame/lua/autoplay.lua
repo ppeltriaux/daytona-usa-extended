@@ -122,6 +122,12 @@ local wheel_script = {}
 for f, v in string.gmatch(os.getenv("DAYTONA_WHEEL_SCRIPT") or "", "(%d+):(%d+)") do
   wheel_script[#wheel_script + 1] = {tonumber(f), tonumber(v)}
 end
+-- DAYTONA_RACE_WHEEL ("frame:paddle,...", frames ascending; 7 Dec 2026, the linked crash gate): from each frame on,
+-- once the gas is held, the paddle holds that value in place of the centre or the autopilot's; 0 gives the wheel back.
+local race_wheel = {}
+for f, v in string.gmatch(os.getenv("DAYTONA_RACE_WHEEL") or "", "(%d+):(%d+)") do
+  race_wheel[#race_wheel + 1] = {tonumber(f), tonumber(v)}
+end
 local gear_wheel = GEAR_WHEEL[gear] or error("DAYTONA_GEAR must be auto or manual")
 
 -- 2026-11-07: a coin at 600 (attract on screen) opens Circuit Select at 615; the offsets below assume a coin in the
@@ -307,6 +313,11 @@ emu.register_frame_done(function()
     else
       wheel:set_value(ap_paddle())
     end
+  end
+  if #race_wheel > 0 and frame >= gas_from then
+    local v = 0
+    for _, fv in ipairs(race_wheel) do if frame >= fv[1] then v = fv[2] end end
+    if v > 0 then wheel:set_value(v) end
   end
   if snaps[frame] then manager.machine.video:snapshot() end
 end)

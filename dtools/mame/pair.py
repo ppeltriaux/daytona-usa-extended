@@ -196,6 +196,26 @@ def parse_cars(path: Path) -> dict[int, CarLine]:
     return out
 
 
+class Write(NamedTuple):
+    """A link_log.lua `W` line (DAYTONA_LINK_WRITES): a word written to the own car's body or detail lists."""
+    frame: int
+    offset: int                         # in the car struct: 0x14 the body list, 0x74-0x80 the detail lists
+    word: int
+    ip: int                             # the writing instruction's address
+
+
+def parse_writes(path: Path) -> list[Write]:
+    """[Write] in the log's order from a link_log.lua log's `W` lines (DAYTONA_LINK_WRITES; see there); [] when the
+    log has none (no write after DAYTONA_LINK_FROM is a result, not an error)."""
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            p = line.split()
+            if len(p) == 5 and p[0] == "W":
+                out.append(Write(int(p[1]), int(p[2], 16), int(p[3], 16), int(p[4], 16)))
+    return out
+
+
 def parse_dump(path: Path) -> dict[int, bytes]:
     """{address: bytes} from a link_log.lua log's `D` lines (DAYTONA_LINK_DUMP: RAM read at one frame's end).
     MameError when the log has no such line."""

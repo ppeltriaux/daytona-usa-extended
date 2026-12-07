@@ -20,6 +20,10 @@
 -- (1 - own), as its index and body list; 0 0 when there is none.
 -- With DAYTONA_LINK_DUMP ("frame:hexaddr:length,..."), at that frame's end a line per entry:
 --   D <frame> <address, hex> <the bytes, hex>
+-- With DAYTONA_LINK_WRITES set, a line per write (from DAYTONA_LINK_FROM on) to the first car struct's (0x505180, the
+-- own car on both cabinets: stage 1's trace) body list (+0x14) and four detail lists (+0x74 to +0x83), the written
+-- word and the instruction's address (the i960's ip as the tap runs), all hex:
+--   W <frame> <offset in the struct> <word> <ip>
 -- The log is flushed every 60 frames and closed at the machine's stop.
 local path = os.getenv("DAYTONA_LINK_LOG")
 local from = tonumber(os.getenv("DAYTONA_LINK_FROM") or "500")
@@ -40,6 +44,19 @@ for entry in string.gmatch(os.getenv("DAYTONA_LINK_DUMP") or "", "[^,]+") do
   dumps[#dumps + 1] = {tonumber(f), tonumber(a, 16), tonumber(l)}
 end
 local n = 0
+if os.getenv("DAYTONA_LINK_WRITES") then
+  local ip = manager.machine.devices[":maincpu"].state["ip"]
+  local function tap(lo, hi, name)
+    return mem:install_write_tap(lo, hi, name, function(offset, data, mask)
+      if n >= from and mask == 0xffffffff then
+        out:write(string.format("W %d %x %x %x\n", n, offset - 0x505180, data, ip.value))
+      end
+      return data
+    end)
+  end
+  -- kept in globals: a collected tap is removed; one tap per range (geo_sample.lua)
+  link_log_taps = {tap(0x505194, 0x505197, "link_log_body"), tap(0x5051f4, 0x505203, "link_log_lists")}
+end
 emu.register_frame_done(function()
   n = n + 1
   if n < from then return end

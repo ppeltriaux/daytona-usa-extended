@@ -11,7 +11,7 @@ https://continuearcade.com/daytona-usa-extended/
 This repository is a converter: one command builds the game on your machine from your own copies of the arcade game and
 of the Dreamcast disc. It holds none of either (see "Legal").
 
-> **v0.5 is an early release, still under development.** All eight courses and their reverses load and race on the
+> **v0.5.1 is an early release, still under development.** All eight courses and their reverses load and race on the
 > arcade's engine, but laps and opponents are not tuned yet and the new courses have rendering defects: see "Known
 > issues".
 
@@ -23,7 +23,7 @@ of the Dreamcast disc. It holds none of either (see "Legal").
   or its `.cue` with the track `.bin` files beside it. Other releases and regions are refused.
 - **Python 3.12 or newer** (numpy is installed by `pip`).
 - **On Windows:** Python 3.12 or newer from python.org (tick "Add python.exe to PATH"), and the prebuilt MAME from this
-  repository's Releases page (https://github.com/ppeltriaux/daytona-usa-extended/releases; the latest release: v0.5
+  repository's Releases page (https://github.com/ppeltriaux/daytona-usa-extended/releases; the latest release: v0.5.1
   runs on v0.4's MAME, whose patch it keeps): `daytona-usa-extended-mame-0.289-win64.zip` (`mame.exe`, linked statically so it needs no DLLs, MAME's
   licences, the patch and a README.txt). Unzip it anywhere. The `.7z` works as on the other systems: no `bsdtar` is
   needed. Windows' own `tar.exe` is tried first (current Windows reads the `.7z`), then py7zr (installed with
@@ -108,7 +108,9 @@ when both chose REVERSE). Build the linked set with `--link`, then start two lin
 - `twin` opens two MAME windows joined by MAME's Model 2 link board (each listens on its own port and connects to the
   other's: `-comm_localport`, `-comm_remoteport`, with `-comm_framesync` to keep the two games in step). The first
   window is the master, the second the slave; `twin` sets the second game's LINK ID by itself, so no test-menu step
-  is needed.
+  is needed. It also gives each cabinet its own car number, one more per cabinet, as an operator would: the master's
+  Hornet is red, the slave's blue, on both screens. A Dreamcast car keeps its own livery. The number is stored once in
+  each cabinet's settings; after that it is the cabinet's own test-menu setting, and a number changed there stays.
 - Each window keeps its own controls, NVRAM and snapshots under `<out>/twin/a` and `<out>/twin/b`. Only the window in
   front gets the keyboard: open the second window's MAME menu (Tab) once and map its controls to a second controller.
 - Only the first window plays sound (`--sound both` or `--sound none` to change it). `--mame` names the MAME to run
@@ -123,6 +125,13 @@ when both chose REVERSE). Build the linked set with `--link`, then start two lin
 
 ## Changes
 
+- **v0.5.1:** each cabinet its own colour in linked play. `dtools twin` gives each cabinet its own car number, one
+  more per cabinet, as an operator sets them on a real twin: the master's Hornet is red, the slave's blue (with a 2 on
+  its roof), on both screens; a Dreamcast car keeps its own livery. The number is stored once in each cabinet's
+  settings (the I/O board's EEPROM, where the test menu keeps it) and then left alone, so a number changed in the
+  test menu stays. Checked with a linked race in which both cabinets crash: each player's car stays the car they
+  chose, on both screens, through every hit. The game set is v0.5's, byte for byte, so v0.5 and v0.5.1 cabinets
+  still race each other.
 - **v0.5:** linked play. `dtools build --link` builds a set in which two linked cabinets each show Course Direction
   and Car Select: each player races the car they chose, each screen draws the other player's car as the model they
   chose with that car's gears and top speed, and a course runs in reverse on both when both chose REVERSE. The

@@ -643,3 +643,107 @@ def test_lone_screens_after_timeout(tmp_path, romset_zip, disc):  # noqa: F811
     assert [s for s in order if s in SCREENS] == list(SCREENS), order
     assert order.index(22) < order.index(9) < order.index(16), order
     assert states[max(states)][1] == DIR_COURSE
+
+
+CRASH_MODES = {"same_car": (4, 4), "mixed": (2, 3)}
+"""mode -> (the master's car, the slave's): the Unicorn on both (the heaviest whole list on one screen) and the Falcon
+against the Lightning."""
+CRASH_AT = (3600, 3400)
+"""Each cabinet's frames (its own count) of full lock into the wall on Desert City, twice 600 frames apart, 120
+frames each, the autopilot driving between: some 15 s into the race on both (the master's car moves at about 2690
+of its count, the slave's at 2450; out/link/vr_check, 7 Dec 2026), at the speed the autopilot reaches there."""
+DAMAGE_STORES = range(C.CAR_DAMAGE, C.CAR_DAMAGE_OTHER)
+"""The damage routine's first half, whose store of a dented body list to car +0x14 marks a hit (0x17194 in every
+hit of out/link/vr_check: the dented Hornet 0x2848c00 or 0x2848b74)."""
+
+
+@pytest.mark.mame
+@pytest.mark.parametrize("mode", sorted(CRASH_MODES))
+def test_linked_crash_keeps_cars(mode, tmp_path, romset_zip, disc):  # noqa: F811
+    """Virtua Racing's linked bug (its handoff of 7 Dec 2026: a car took another's model, one changed colour after a
+    crash) checked on a pair that must crash: each cabinet drives Desert City on the autopilot and steers into the
+    wall at CRASH_AT. On each cabinet the damage routine writes a dented body to its own car at least once after the
+    race's set-up (the run fails without a hit), and in the same frame the car hook writes the chosen car's body and
+    its whole list back; at every frame's end from the set-up the own car holds its row's body and the whole list in
+    its four detail lists, and from the other's arrival the other's car holds the other's whole list, through the
+    other's hits. The polygon count of the whole frame (every 10th frame from 1800, geo_log.lua) stays under
+    build.POLYGON_CAP on both cabinets (13,508 to 13,793 in out/link/vr_check, at the grid, both cars in view)."""
+    from dtools import config
+    from dtools.arcade import geo, golden as G
+    from dtools.convert import build
+    from dtools.mame.road import road_file
+    ca, cb = CRASH_MODES[mode]
+    rs = _set(romset_zip, disc)
+    road = road_file(G.decode_course(rs, 3), tmp_path / "road.txt")
+    envs = []
+    for name, car, step, at in zip(pair.NAMES, (ca, cb), (1250, 1150), CRASH_AT):
+        envs.append({**_picker(car, step), "DAYTONA_LINK_WRITES": "1", "DAYTONA_AUTOPILOT": str(road),
+                     "DAYTONA_RACE_WHEEL": f"{at}:250,{at + 120}:0,{at + 600}:250,{at + 720}:0",
+                     "DAYTONA_GEO_LOG": str(tmp_path / f"geo_{name}.txt"), "DAYTONA_GEO_FROM": "1800",
+                     "DAYTONA_GEO_EVERY": "10"})
+    outs = mb.run_set_pair(rs, tmp_path, 85, romset_zip, tuple(envs), mame=config.custom_mame())
+    hook = range(C.CAR_CODE, C.CAR_CODE + len(C.car_code(link=True)[0].bytes()))
+    wholes = _whole_lists(rs)
+    cars = [pair.parse_cars(o["link"]) for o in outs]
+    ram = geo.PolyRam()
+    for name, out, car, own, other in zip(pair.NAMES, outs, cars, (ca, cb), (cb, ca)):
+        start = _set_up(car)
+        body, whole = build_row(rs, own), wholes[own]
+        writes = [w for w in pair.parse_writes(out["link"]) if w.frame >= start]
+        hits = sorted({w.frame for w in writes if w.offset == 0x14 and w.ip in DAMAGE_STORES})
+        assert hits, (name, "no hit: the damage routine never wrote the own car")
+        for f in hits:
+            back = [(w.offset, w.word) for w in writes if w.frame == f and w.ip in hook]
+            assert (0x14, body) in back and {(o, whole) for o in (0x74, 0x78, 0x7C, 0x80)} <= set(back), (name, f, back)
+        ends = {(v.body, v.lists) for f, v in car.items() if f >= start}
+        assert ends == {(body, (whole,) * 4)}, (name, sorted(ends)[:3])
+        come = _arrived(car)
+        assert {v.other_lists for f, v in car.items() if f >= come} == {(wholes[other],) * 4}, name
+        frames = list(geo.parse_log(tmp_path / f"geo_{name}.txt"))
+        peak = max(geo.count_polygons(geo.walk(words, rs_ // 4), rs, ram) for _, rs_, _, words in frames)
+        assert 0 < peak < build.POLYGON_CAP, (name, peak)
+
+
+NUMBER_MODES = {"hornets": (0, 0), "slave_lightning": (0, 3), "master_falcon": (2, 0)}
+"""mode -> (the master's car, the slave's), with dtools twin's car numbers (0 the master, 1 the slave)."""
+
+
+@pytest.mark.mame
+@pytest.mark.parametrize("mode", sorted(NUMBER_MODES))
+def test_linked_car_numbers(mode, tmp_path, romset_zip, disc):  # noqa: F811
+    """Pascal, 8 Dec 2026: each cabinet its own car number, one more per cabinet (twin.car_number, written by
+    link_id.lua as dtools twin runs it). Each cabinet sends its number (its record's byte 0x2e) and holds the other's
+    (its copy, 0x540c6e) at the race; a Hornet's detail lists are its number's (out/link/vr_check/num1: number 1 the
+    blue Hornet's lists, 0x50 past number 0's), so the two Hornets differ, and each screen draws the other's car with
+    the lists that cabinet's own car holds (the same colour on both screens) from its arrival; a Dreamcast car keeps
+    its whole list whatever its number."""
+    from dtools import twin
+    from dtools import config
+    ca, cb = NUMBER_MODES[mode]
+    rs = _set(romset_zip, disc)
+    numbers = (twin.car_number(0), twin.car_number(1))
+    envs = []
+    for car, step, n in zip((ca, cb), (1250, 1150), numbers):
+        env = _picker(car, step)
+        env["DAYTONA_CAR_NUMBER"] = str(n)
+        env["DAYTONA_LINK_DUMP"] += f",{DUMP_AT}:{L.RECORD_RAM + 0x2E:x}:1,{DUMP_AT}:{L.RECORD_RAM + 0x6E:x}:1"
+        envs.append(env)
+    outs = mb.run_set_pair(rs, tmp_path, 70, romset_zip, tuple(envs), mame=config.custom_mame())
+    cars = [pair.parse_cars(o["link"]) for o in outs]
+    wholes = _whole_lists(rs)
+    owns = []
+    for name, out, n, other_n in zip(pair.NAMES, outs, numbers, numbers[::-1]):
+        dump = pair.parse_dump(out["link"])
+        assert (dump[L.RECORD_RAM + 0x2E], dump[L.RECORD_RAM + 0x6E]) == (bytes([n]), bytes([other_n])), name
+    for name, car, own in zip(pair.NAMES, cars, (ca, cb)):
+        start = _set_up(car)
+        ends = {v.lists for f, v in car.items() if f >= start}
+        assert len(ends) == 1, (name, sorted(ends)[:3])
+        owns.append(ends.pop())
+        if own:
+            assert owns[-1] == (wholes[own],) * 4, name
+    if not ca and not cb:
+        assert owns[0] != owns[1], [hex(x) for x in owns[0]]
+    for name, car, other_lists in zip(pair.NAMES, cars, owns[::-1]):
+        come = _arrived(car)
+        assert {v.other_lists for f, v in car.items() if f >= come} == {other_lists}, name
